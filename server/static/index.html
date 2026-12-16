@@ -1,0 +1,863 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ai-monitor — Histórico de Leituras</title>
+  <style>
+    :root {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --surface-2: #1c2128;
+      --border: #30363d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --green: #3fb950;
+      --orange: #d29922;
+      --red: #f85149;
+      --accent: #58a6ff;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+
+    .container {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 24px 20px 48px;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 24px;
+    }
+
+    .title h1 {
+      margin: 0;
+      font-size: 1.35rem;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+    }
+
+    .title p {
+      margin: 4px 0 0;
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--green);
+    }
+
+    button {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      padding: 7px 13px;
+      border-radius: 8px;
+      font-size: 0.84rem;
+      font-weight: 500;
+      transition: background 0.15s, border-color 0.15s;
+    }
+
+    button:hover {
+      background: #252b33;
+      border-color: var(--accent);
+    }
+
+    button:disabled {
+      opacity: 0.55;
+      cursor: wait;
+    }
+
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+
+    .card-name {
+      font-size: 1rem;
+      font-weight: 600;
+    }
+
+    .badge {
+      font-size: 0.72rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      background: var(--surface-2);
+    }
+
+    .meter {
+      margin-bottom: 12px;
+    }
+
+    .meter:last-of-type {
+      margin-bottom: 10px;
+    }
+
+    .meter-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.82rem;
+      margin-bottom: 5px;
+    }
+
+    .meter-label span:first-child {
+      color: var(--muted);
+    }
+
+    .meter-label strong {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .bar-bg {
+      height: 8px;
+      background: #0b0f14;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+
+    .bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      transition: width 0.3s ease;
+    }
+
+    .c-green { background: var(--green); }
+    .c-orange { background: var(--orange); }
+    .c-red { background: var(--red); }
+
+    .t-green { color: var(--green); }
+    .t-orange { color: var(--orange); }
+    .t-red { color: var(--red); }
+
+    .card-foot {
+      font-size: 0.75rem;
+      color: var(--muted);
+      margin-top: 8px;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+
+    .panel-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .panel-head h2 {
+      margin: 0;
+      font-size: 0.98rem;
+      font-weight: 600;
+    }
+
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .filter-btn.active {
+      background: rgba(88, 166, 255, 0.16);
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    select {
+      background: var(--surface-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 0.84rem;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.84rem;
+    }
+
+    th, td {
+      padding: 10px 16px;
+      text-align: left;
+      border-bottom: 1px solid #21262d;
+      white-space: nowrap;
+    }
+
+    th {
+      color: var(--muted);
+      font-weight: 500;
+      font-size: 0.76rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      background: var(--surface-2);
+    }
+
+    tbody tr:hover {
+      background: rgba(255, 255, 255, 0.025);
+    }
+
+    .cell-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .mini-bar {
+      width: 68px;
+      height: 6px;
+      background: #0b0f14;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+
+    .empty {
+      padding: 28px;
+      text-align: center;
+      color: var(--muted);
+    }
+
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.8rem;
+      color: var(--muted);
+    }
+
+    .err-banner {
+      display: none;
+      margin-bottom: 16px;
+      padding: 10px 14px;
+      border-radius: 8px;
+      border: 1px solid rgba(248, 81, 73, 0.45);
+      background: rgba(248, 81, 73, 0.12);
+      color: #ffb4ae;
+      font-size: 0.85rem;
+    }
+
+    .charts {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 14px;
+      margin-bottom: 24px;
+    }
+
+    .chart-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px 12px;
+      position: relative;
+    }
+
+    .chart-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+    }
+
+    .chart-title {
+      font-size: 0.94rem;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .chart-sub {
+      font-size: 0.72rem;
+      color: var(--muted);
+      font-weight: 400;
+    }
+
+    .chart-legend {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-size: 0.74rem;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .swatch {
+      width: 10px;
+      height: 3px;
+      border-radius: 2px;
+      display: inline-block;
+    }
+
+    .swatch-5h { background: var(--accent); }
+    .swatch-7d { background: var(--green); }
+
+    .chart-wrap {
+      position: relative;
+      width: 100%;
+    }
+
+    .chart-svg {
+      display: block;
+      width: 100%;
+      height: auto;
+      overflow: visible;
+    }
+
+    .chart-empty {
+      height: 150px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--muted);
+      font-size: 0.82rem;
+      border: 1px dashed var(--border);
+      border-radius: 8px;
+    }
+
+    .chart-tooltip {
+      position: absolute;
+      pointer-events: none;
+      display: none;
+      z-index: 10;
+      background: rgba(13, 17, 23, 0.96);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 9px;
+      font-size: 0.74rem;
+      color: var(--text);
+      white-space: nowrap;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+      transform: translate(-50%, -100%);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .chart-tooltip .tt-time {
+      color: var(--muted);
+      margin-bottom: 3px;
+      font-size: 0.7rem;
+    }
+
+    .chart-tooltip .tt-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div class="title">
+        <h1>ai-monitor</h1>
+        <p id="subtitle">Carregando status e histórico...</p>
+      </div>
+      <div class="actions">
+        <span class="pill"><span class="dot"></span><span id="autoStatus">Auto 30s</span></span>
+        <button id="refreshBtn" type="button">Atualizar agora</button>
+      </div>
+    </header>
+
+    <div id="errBanner" class="err-banner"></div>
+
+    <section id="cards" class="cards"></section>
+
+    <section id="charts" class="charts"></section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>Histórico de leituras (<span id="countLabel">0</span>)</h2>
+        <div class="controls">
+          <button class="filter-btn active" data-provider="">Todos</button>
+          <button class="filter-btn" data-provider="openai">OpenAI</button>
+          <button class="filter-btn" data-provider="anthropic">Claude</button>
+          <button class="filter-btn" data-provider="gemini">Gemini</button>
+          <select id="limitSelect" aria-label="Limite de leituras">
+            <option value="25">25 linhas</option>
+            <option value="50" selected>50 linhas</option>
+            <option value="100">100 linhas</option>
+            <option value="250">250 linhas</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Data / Hora</th>
+              <th>Provedor</th>
+              <th>5H restante</th>
+              <th>7D restante</th>
+              <th>Fonte</th>
+              <th>Reset 5H</th>
+              <th>Reset 7D</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody id="historyBody">
+            <tr><td colspan="8" class="empty">Carregando...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    let currentProvider = "";
+    let currentLimit = 50;
+
+    function colorClass(rem) {
+      // Quanto MAIS restante, melhor: verde >= 40%, laranja 16-39%, vermelho <= 15%
+      if (rem >= 40) return "green";
+      if (rem >= 16) return "orange";
+      return "red";
+    }
+
+    function fmtDate(iso) {
+      if (!iso) return "—";
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return iso;
+      return d.toLocaleString("pt-BR", {
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      });
+    }
+
+    function fmtShortDate(iso) {
+      if (!iso) return "—";
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return iso;
+      return d.toLocaleString("pt-BR", {
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+    }
+
+    function showError(msg) {
+      const el = document.getElementById("errBanner");
+      if (!msg) {
+        el.style.display = "none";
+        el.textContent = "";
+        return;
+      }
+      el.textContent = msg;
+      el.style.display = "block";
+    }
+
+    function renderCards(providers) {
+      const wrap = document.getElementById("cards");
+      wrap.innerHTML = providers.map((p) => {
+        const c5 = colorClass(p.rem_5h);
+        const c7 = colorClass(p.rem_7d);
+        return `
+          <article class="card">
+            <div class="card-head">
+              <span class="card-name">${p.label}</span>
+              <span class="badge">${p.source}</span>
+            </div>
+            <div class="meter">
+              <div class="meter-label">
+                <span>Janela 5H restante</span>
+                <strong class="t-${c5}">${p.rem_5h}%</strong>
+              </div>
+              <div class="bar-bg">
+                <div class="bar-fill c-${c5}" style="width: ${p.rem_5h}%"></div>
+              </div>
+            </div>
+            <div class="meter">
+              <div class="meter-label">
+                <span>Janela 7D restante</span>
+                <strong class="t-${c7}">${p.rem_7d}%</strong>
+              </div>
+              <div class="bar-bg">
+                <div class="bar-fill c-${c7}" style="width: ${p.rem_7d}%"></div>
+              </div>
+            </div>
+            <div class="card-foot">Última leitura: ${fmtDate(p.recorded_at)}</div>
+          </article>
+        `;
+      }).join("");
+    }
+
+    const CHART_LIMIT = 60;
+
+    function fmtAxisTime(iso, showDate) {
+      if (!iso) return "";
+      const d = new Date(iso);
+      if (Number.isNaN(d.getTime())) return "";
+      const opts = showDate
+        ? { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }
+        : { hour: "2-digit", minute: "2-digit" };
+      return d.toLocaleString("pt-BR", opts);
+    }
+
+    function buildChartSvg(series) {
+      const W = 360;
+      const H = 160;
+      const pad = { top: 10, right: 12, bottom: 24, left: 34 };
+      const plotW = W - pad.left - pad.right;
+      const plotH = H - pad.top - pad.bottom;
+
+      const times = series.map((d) => new Date(d.recorded_at).getTime());
+      const minT = Math.min(...times);
+      const maxT = Math.max(...times);
+      const spanT = maxT - minT;
+
+      const xFor = (t, i) => {
+        if (series.length === 1) return pad.left + plotW / 2;
+        if (spanT > 0) return pad.left + ((t - minT) / spanT) * plotW;
+        return pad.left + (i / (series.length - 1)) * plotW;
+      };
+      const yFor = (val) => pad.top + ((100 - Math.max(0, Math.min(100, val))) / 100) * plotH;
+
+      const yTicks = [0, 50, 100];
+      const gridLines = yTicks.map((v) => {
+        const y = yFor(v).toFixed(1);
+        return `
+          <line x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}"
+                stroke="#21262d" stroke-width="1" />
+          <text x="${pad.left - 6}" y="${(Number(y) + 3.5).toFixed(1)}"
+                text-anchor="end" fill="#8b949e" font-size="9.5">${v}%</text>
+        `;
+      }).join("");
+
+      const warnY = yFor(15).toFixed(1);
+      const warnLine = `
+        <line x1="${pad.left}" y1="${warnY}" x2="${W - pad.right}" y2="${warnY}"
+              stroke="rgba(248, 81, 73, 0.35)" stroke-width="1" stroke-dasharray="3 3" />
+      `;
+
+      const pts5 = series.map((d, i) => [xFor(times[i], i), yFor(d.rem_5h)]);
+      const pts7 = series.map((d, i) => [xFor(times[i], i), yFor(d.rem_7d)]);
+
+      const toPath = (pts) => pts.map((p, i) => `${i === 0 ? "M" : "L"}${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(" ");
+
+      const showDots = series.length <= 25;
+      const dots = (pts, color) => showDots
+        ? pts.map((p) => `<circle cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="2.2" fill="${color}" />`).join("")
+        : "";
+
+      const firstDay = new Date(minT).toDateString();
+      const lastDay = new Date(maxT).toDateString();
+      const multiDay = firstDay !== lastDay;
+
+      const xLabels = series.length === 1
+        ? `<text x="${(pad.left + plotW / 2).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#8b949e" font-size="9.5">${fmtAxisTime(series[0].recorded_at, true)}</text>`
+        : `
+            <text x="${pad.left}" y="${H - 6}" text-anchor="start" fill="#8b949e" font-size="9.5">${fmtAxisTime(series[0].recorded_at, multiDay)}</text>
+            <text x="${W - pad.right}" y="${H - 6}" text-anchor="end" fill="#8b949e" font-size="9.5">${fmtAxisTime(series[series.length - 1].recorded_at, multiDay)}</text>
+          `;
+
+      return {
+        svg: `
+          <svg class="chart-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet">
+            ${gridLines}
+            ${warnLine}
+            ${series.length > 1 ? `<path d="${toPath(pts7)}" fill="none" stroke="#3fb950" stroke-width="1.9" stroke-linejoin="round" stroke-linecap="round" />` : ""}
+            ${series.length > 1 ? `<path d="${toPath(pts5)}" fill="none" stroke="#58a6ff" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />` : ""}
+            ${dots(pts7, "#3fb950")}
+            ${dots(pts5, "#58a6ff")}
+            <line class="hover-line" x1="0" y1="${pad.top}" x2="0" y2="${H - pad.bottom}"
+                  stroke="#8b949e" stroke-width="1" stroke-dasharray="2 2" style="display:none" />
+            <circle class="hover-dot-5" cx="0" cy="0" r="3.8" fill="#58a6ff" stroke="#0d1117" stroke-width="1.5" style="display:none" />
+            <circle class="hover-dot-7" cx="0" cy="0" r="3.8" fill="#3fb950" stroke="#0d1117" stroke-width="1.5" style="display:none" />
+            ${xLabels}
+          </svg>
+        `,
+        meta: { W, H, pts5, pts7, series },
+      };
+    }
+
+    function renderCharts(providers, historiesByProvider) {
+      const wrap = document.getElementById("charts");
+      const metaMap = [];
+
+      wrap.innerHTML = providers.map((p, idx) => {
+        const raw = historiesByProvider[p.id] || [];
+        // API retorna do mais recente ao mais antigo; inverter para linha do tempo crescente
+        const series = [...raw].reverse();
+        const latest = series.length ? series[series.length - 1] : null;
+
+        if (!series.length) {
+          metaMap.push(null);
+          return `
+            <article class="chart-card">
+              <div class="chart-head">
+                <div class="chart-title">
+                  <span>${p.label}</span>
+                  <span class="chart-sub">Evolução</span>
+                </div>
+              </div>
+              <div class="chart-empty">Sem leituras registradas ainda.</div>
+            </article>
+          `;
+        }
+
+        const built = buildChartSvg(series);
+        metaMap.push(built.meta);
+        return `
+          <article class="chart-card" data-chart-idx="${idx}">
+            <div class="chart-head">
+              <div class="chart-title">
+                <span>${p.label}</span>
+                <span class="chart-sub">${series.length} leituras</span>
+              </div>
+              <div class="chart-legend">
+                <span class="legend-item"><span class="swatch swatch-5h"></span>5H ${latest.rem_5h}%</span>
+                <span class="legend-item"><span class="swatch swatch-7d"></span>7D ${latest.rem_7d}%</span>
+              </div>
+            </div>
+            <div class="chart-wrap">
+              ${built.svg}
+              <div class="chart-tooltip"></div>
+            </div>
+          </article>
+        `;
+      }).join("");
+
+      wrap.querySelectorAll(".chart-card[data-chart-idx]").forEach((card) => {
+        const idx = Number(card.dataset.chartIdx);
+        const info = metaMap[idx];
+        if (!info) return;
+        const chartWrap = card.querySelector(".chart-wrap");
+        const svg = card.querySelector(".chart-svg");
+        const tooltip = card.querySelector(".chart-tooltip");
+        const hoverLine = svg.querySelector(".hover-line");
+        const dot5 = svg.querySelector(".hover-dot-5");
+        const dot7 = svg.querySelector(".hover-dot-7");
+
+        chartWrap.addEventListener("mousemove", (e) => {
+          const rect = svg.getBoundingClientRect();
+          const relX = ((e.clientX - rect.left) / rect.width) * info.W;
+          let best = 0;
+          let bestDist = Infinity;
+          for (let i = 0; i < info.pts5.length; i += 1) {
+            const d = Math.abs(info.pts5[i][0] - relX);
+            if (d < bestDist) {
+              bestDist = d;
+              best = i;
+            }
+          }
+          const [x5, y5] = info.pts5[best];
+          const [x7, y7] = info.pts7[best];
+          const item = info.series[best];
+
+          hoverLine.setAttribute("x1", x5.toFixed(1));
+          hoverLine.setAttribute("x2", x5.toFixed(1));
+          hoverLine.style.display = "block";
+          dot5.setAttribute("cx", x5.toFixed(1));
+          dot5.setAttribute("cy", y5.toFixed(1));
+          dot5.style.display = "block";
+          dot7.setAttribute("cx", x7.toFixed(1));
+          dot7.setAttribute("cy", y7.toFixed(1));
+          dot7.style.display = "block";
+
+          tooltip.innerHTML = `
+            <div class="tt-time">${fmtDate(item.recorded_at)}</div>
+            <div class="tt-row"><span class="swatch swatch-5h"></span>5H: <strong>${item.rem_5h}%</strong></div>
+            <div class="tt-row"><span class="swatch swatch-7d"></span>7D: <strong>${item.rem_7d}%</strong></div>
+          `;
+          tooltip.style.display = "block";
+          const pctX = (x5 / info.W) * 100;
+          tooltip.style.left = `${Math.max(18, Math.min(82, pctX))}%`;
+          tooltip.style.top = `${Math.max(0, (Math.min(y5, y7) / info.H) * 100 - 4)}%`;
+        });
+
+        chartWrap.addEventListener("mouseleave", () => {
+          hoverLine.style.display = "none";
+          dot5.style.display = "none";
+          dot7.style.display = "none";
+          tooltip.style.display = "none";
+        });
+      });
+    }
+
+    function renderHistory(items) {
+      const body = document.getElementById("historyBody");
+      document.getElementById("countLabel").textContent = items.length;
+      if (!items.length) {
+        body.innerHTML = `<tr><td colspan="8" class="empty">Nenhuma leitura registrada para este filtro.</td></tr>`;
+        return;
+      }
+
+      body.innerHTML = items.map((row) => {
+        const c5 = colorClass(row.rem_5h);
+        const c7 = colorClass(row.rem_7d);
+        return `
+          <tr>
+            <td class="mono">${fmtDate(row.recorded_at)}</td>
+            <td><strong>${row.label}</strong></td>
+            <td>
+              <div class="cell-bar">
+                <div class="mini-bar"><div class="bar-fill c-${c5}" style="width:${row.rem_5h}%"></div></div>
+                <span class="t-${c5}">${row.rem_5h}%</span>
+              </div>
+            </td>
+            <td>
+              <div class="cell-bar">
+                <div class="mini-bar"><div class="bar-fill c-${c7}" style="width:${row.rem_7d}%"></div></div>
+                <span class="t-${c7}">${row.rem_7d}%</span>
+              </div>
+            </td>
+            <td><span class="badge">${row.source}</span></td>
+            <td class="mono">${fmtShortDate(row.reset_5h)}</td>
+            <td class="mono">${fmtShortDate(row.reset_7d)}</td>
+            <td>${row.ok ? "OK" : "ERR"}</td>
+          </tr>
+        `;
+      }).join("");
+    }
+
+    async function loadAll(forceRefresh = false) {
+      const btn = document.getElementById("refreshBtn");
+      btn.disabled = true;
+      showError("");
+
+      try {
+        const statusUrl = forceRefresh ? "/api/refresh" : "/api/status";
+        const qs = new URLSearchParams({ limit: String(currentLimit) });
+        if (currentProvider) qs.set("provider", currentProvider);
+
+        const [statusRes, histRes] = await Promise.all([
+          fetch(statusUrl, { cache: "no-store" }),
+          fetch(`/api/history?${qs.toString()}`, { cache: "no-store" }),
+        ]);
+
+        if (!statusRes.ok || !histRes.ok) {
+          throw new Error("Falha ao consultar API local");
+        }
+
+        const statusData = await statusRes.json();
+        const histData = await histRes.json();
+        const providers = statusData.providers || [];
+
+        const chartHistEntries = await Promise.all(
+          providers.map(async (p) => {
+            try {
+              const r = await fetch(`/api/history?provider=${encodeURIComponent(p.id)}&limit=${CHART_LIMIT}`, { cache: "no-store" });
+              if (!r.ok) return [p.id, []];
+              const d = await r.json();
+              return [p.id, d.items || []];
+            } catch {
+              return [p.id, []];
+            }
+          }),
+        );
+        const historiesByProvider = Object.fromEntries(chartHistEntries);
+
+        renderCards(providers);
+        renderCharts(providers, historiesByProvider);
+        renderHistory(histData.items || []);
+
+        document.getElementById("subtitle").textContent =
+          `Atualizado em ${fmtDate(statusData.updated_at)} • Poll do servidor: ${statusData.poll_interval_sec}s`;
+      } catch (err) {
+        showError(`Erro ao carregar dados: ${err.message}`);
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    document.getElementById("refreshBtn").addEventListener("click", () => loadAll(true));
+
+    document.querySelectorAll(".filter-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".filter-btn").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        currentProvider = btn.dataset.provider || "";
+        loadAll(false);
+      });
+    });
+
+    document.getElementById("limitSelect").addEventListener("change", (e) => {
+      currentLimit = Number(e.target.value) || 50;
+      loadAll(false);
+    });
+
+    loadAll(false);
+    setInterval(() => loadAll(false), 30000);
+  </script>
+</body>
+</html>

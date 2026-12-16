@@ -1,0 +1,17 @@
+{
+  "openai": {
+    "label": "OpenAI",
+    "rem_5h": 28,
+    "rem_7d": 66
+  },
+  "anthropic": {
+    "label": "Claude",
+    "rem_5h": 9,
+    "rem_7d": 39
+  },
+  "gemini": {
+    "label": "Gemini",
+    "rem_5h": 100,
+    "rem_7d": 100
+  }
+}

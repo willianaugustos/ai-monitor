@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.willian.ai-monitor</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/homebrew/bin/python3</string>
+    <string>-u</string>
+    <string>/Users/willian/Projetos/iot/ai-monitor/server/server.py</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/willian/Projetos/iot/ai-monitor</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/Users/willian/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <key>AGY_BIN</key>
+    <string>/Users/willian/.local/bin/agy</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>ThrottleInterval</key>
+  <integer>15</integer>
+
+  <key>StandardOutPath</key>
+  <string>/Users/willian/Library/Logs/ai-monitor/server.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>/Users/willian/Library/Logs/ai-monitor/server.err.log</string>
+</dict>
+</plist>
