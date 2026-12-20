@@ -64,8 +64,14 @@ def main() -> None:
                 source="claude_statusline",
                 ok=True,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            log_path = Path.home() / "Library" / "Logs" / "ai-monitor" / "claude_statusline.log"
+            try:
+                log_path.parent.mkdir(parents=True, exist_ok=True)
+                with log_path.open("a", encoding="utf-8") as fh:
+                    fh.write(f"[{datetime.now(timezone.utc).isoformat()}] db error: {exc}\n")
+            except OSError:
+                pass
 
         if used_5h is not None:
             parts.append(f"5h:{rem_5h}%")

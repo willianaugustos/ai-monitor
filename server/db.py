@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-DEFAULT_DB_PATH = Path(__file__).resolve().parent / "data" / "ai_monitor.db"
+DEFAULT_DB_PATH = Path.home() / "Library" / "Application Support" / "ai-monitor" / "ai_monitor.db"
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS readings (
@@ -39,15 +41,20 @@ def get_db_path() -> Path:
     return Path(env_path) if env_path else DEFAULT_DB_PATH
 
 
-def connect(db_path: Path | None = None) -> sqlite3.Connection:
+@contextmanager
+def connect(db_path: Path | None = None) -> Iterator[sqlite3.Connection]:
     path = db_path or get_db_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(path), timeout=5.0)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
-    conn.execute("PRAGMA busy_timeout=5000;")
-    conn.executescript(SCHEMA_SQL)
-    return conn
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL;")
+        conn.execute("PRAGMA busy_timeout=5000;")
+        conn.executescript(SCHEMA_SQL)
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 def clamp_pct(val: float) -> int:

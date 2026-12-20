@@ -28,6 +28,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
+from urllib.request import Request, urlopen
 
 BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
@@ -78,6 +79,82 @@ def epoch_to_iso(val: object) -> str:
     if isinstance(val, (int, float)):
         return datetime.fromtimestamp(float(val), tz=timezone.utc).isoformat(timespec="seconds")
     return str(val)
+
+
+def parse_iso_utc(raw: str) -> datetime | None:
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def compute_days_until_reset(reset_iso: str, now_local: datetime | None = None) -> int | None:
+    """Retorna quantos dias faltam de hoje ate a data local do reset (0..9), ou None."""
+    dt = parse_iso_utc(reset_iso)
+    if dt is None:
+        return None
+
+    ref = now_local if now_local is not None else datetime.now().astimezone()
+    if ref.tzinfo is None:
+        ref = ref.astimezone()
+
+    reset_local = dt.astimezone(ref.tzinfo)
+    if reset_local <= ref:
+        return 0
+    days = (reset_local.date() - ref.date()).days
+    return max(0, min(9, days))
+
+
+def poll_openai_oauth_to_db(label: str) -> dict[str, Any]:
+    auth_path = Path.home() / ".codex" / "auth.json"
+    if not auth_path.exists():
+        raise FileNotFoundError("~/.codex/auth.json nao encontrado")
+
+    auth = json.loads(auth_path.read_text(encoding="utf-8"))
+    tokens = auth.get("tokens") or {}
+    token = str(tokens.get("access_token", "")).strip()
+    account_id = str(tokens.get("account_id", "")).strip()
+    if not token:
+        raise ValueError("access_token ausente em ~/.codex/auth.json")
+
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "User-Agent": "codex-cli",
+    }
+    if account_id:
+        headers["ChatGPT-Account-Id"] = account_id
+
+    req = Request("https://chatgpt.com/backend-api/wham/usage", headers=headers)
+    with urlopen(req, timeout=15) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+
+    rl = payload.get("rate_limit") or {}
+    primary = rl.get("primary_window") or {}
+    secondary = rl.get("secondary_window") or {}
+    if not primary and not secondary:
+        raise ValueError("primary_window/secondary_window ausentes em wham/usage")
+
+    rem_5h = db.clamp_pct(100.0 - float(primary.get("used_percent", 0.0))) if primary else 100
+    rem_7d = db.clamp_pct(100.0 - float(secondary.get("used_percent", 0.0))) if secondary else 100
+    reset_5h = epoch_to_iso(primary.get("reset_at"))
+    reset_7d = epoch_to_iso(secondary.get("reset_at"))
+
+    return db.record_reading(
+        provider="openai",
+        label=label,
+        rem_5h=rem_5h,
+        rem_7d=rem_7d,
+        reset_5h=reset_5h,
+        reset_7d=reset_7d,
+        source="codex_oauth",
+        ok=True,
+    )
 
 
 def poll_openai_codex_to_db(label: str) -> dict[str, Any] | None:
@@ -194,6 +271,50 @@ def poll_gemini_to_db(label: str) -> dict[str, Any]:
     )
 
 
+def poll_claude_oauth_to_db(label: str) -> dict[str, Any]:
+    raw = subprocess.check_output(
+        ["security", "find-generic-password", "-s", "Claude Code-credentials", "-w"],
+        text=True,
+        timeout=5,
+    ).strip()
+    creds = json.loads(raw)
+    token = str((creds.get("claudeAiOauth") or {}).get("accessToken", "")).strip()
+    if not token:
+        raise ValueError("Token OAuth do Claude Code nao encontrado no Keychain")
+
+    req = Request(
+        "https://api.anthropic.com/api/oauth/usage",
+        headers={
+            "Authorization": f"Bearer {token}",
+            "anthropic-beta": "oauth-2025-04-20",
+            "User-Agent": "claude-code/2.0.32",
+        },
+    )
+    with urlopen(req, timeout=15) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+
+    five = payload.get("five_hour") or {}
+    week = payload.get("seven_day") or {}
+    if five.get("utilization") is None and week.get("utilization") is None:
+        raise ValueError("Campos five_hour/seven_day ausentes em api/oauth/usage")
+
+    rem_5h = db.clamp_pct(100.0 - float(five.get("utilization", 0.0)))
+    rem_7d = db.clamp_pct(100.0 - float(week.get("utilization", 0.0)))
+    reset_5h = str(five.get("resets_at") or "")
+    reset_7d = str(week.get("resets_at") or "")
+
+    return db.record_reading(
+        provider="anthropic",
+        label=label,
+        rem_5h=rem_5h,
+        rem_7d=rem_7d,
+        reset_5h=reset_5h,
+        reset_7d=reset_7d,
+        source="claude_oauth",
+        ok=True,
+    )
+
+
 def get_provider_from_db_or_config(provider: str, cfg: dict[str, Any]) -> dict[str, Any]:
     latest = db.get_latest(provider)
     if latest is not None:
@@ -224,7 +345,10 @@ class MonitorState:
         cfg = load_config()
         openai_label = str(cfg.get("openai", {}).get("label", "OpenAI"))[:8]
         try:
-            poll_openai_codex_to_db(openai_label)
+            try:
+                poll_openai_oauth_to_db(openai_label)
+            except Exception:
+                poll_openai_codex_to_db(openai_label)
             with self._lock:
                 self._last_poll_error.pop("openai", None)
         except Exception as exc:
@@ -240,6 +364,15 @@ class MonitorState:
             with self._lock:
                 self._last_poll_error["gemini"] = str(exc)[:120]
 
+        claude_label = str(cfg.get("anthropic", {}).get("label", "Claude"))[:8]
+        try:
+            poll_claude_oauth_to_db(claude_label)
+            with self._lock:
+                self._last_poll_error.pop("anthropic", None)
+        except Exception as exc:
+            with self._lock:
+                self._last_poll_error["anthropic"] = str(exc)[:120]
+
     def build_snapshot(self) -> dict[str, Any]:
         cfg = load_config()
         providers = [
@@ -249,13 +382,21 @@ class MonitorState:
         ]
         with self._lock:
             errors = dict(self._last_poll_error)
+        now_local = datetime.now().astimezone()
+        now_utc = now_local.astimezone(timezone.utc)
         for p in providers:
             if p["id"] in errors:
                 p["last_error"] = errors[p["id"]]
+            r5 = parse_iso_utc(str(p.get("reset_5h", "")))
+            if r5 is not None and r5 <= now_utc:
+                p["rem_5h"] = 100
+            r7 = parse_iso_utc(str(p.get("reset_7d", "")))
+            if r7 is not None and r7 <= now_utc:
+                p["rem_7d"] = 100
+            p["days_7d"] = compute_days_until_reset(str(p.get("reset_7d", "")), now_local)
 
-        now_local = datetime.now()
         return {
-            "updated_at": now_local.isoformat(timespec="seconds"),
+            "updated_at": now_local.replace(tzinfo=None).isoformat(timespec="seconds"),
             "clock": now_local.strftime("%H:%M"),
             "poll_interval_sec": self.poll_interval_sec,
             "db_path": str(db.get_db_path()),

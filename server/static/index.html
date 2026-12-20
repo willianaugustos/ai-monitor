@@ -176,6 +176,65 @@
       transition: width 0.3s ease;
     }
 
+    .meter-sub {
+      color: var(--muted);
+      font-size: 0.75rem;
+      opacity: 0.85;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .bar-wrap {
+      position: relative;
+    }
+
+    .bar-marker {
+      position: absolute;
+      top: -3px;
+      bottom: -3px;
+      width: 2px;
+      background: #f8fafc;
+      border-radius: 1px;
+      transform: translateX(-50%);
+      box-shadow: 0 0 0 1px rgba(11, 15, 20, 0.9), 0 0 6px rgba(248, 250, 252, 0.55);
+      z-index: 2;
+      cursor: help;
+    }
+
+    .bar-scale {
+      position: relative;
+      height: 15px;
+      margin-top: 4px;
+      font-size: 0.68rem;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      user-select: none;
+    }
+
+    .bar-scale span {
+      position: absolute;
+      top: 0;
+      transform: translateX(-50%);
+      line-height: 1;
+    }
+
+    .bar-scale span::before {
+      content: "";
+      display: block;
+      width: 1px;
+      height: 3px;
+      background: var(--border);
+      margin: 0 auto 2px;
+    }
+
+    .bar-scale span.end {
+      transform: translateX(-100%);
+    }
+
+    .bar-scale span.end::before {
+      margin-left: auto;
+      margin-right: 0;
+    }
+
     .c-green { background: var(--green); }
     .c-orange { background: var(--orange); }
     .c-red { background: var(--red); }
@@ -526,11 +585,47 @@
       el.style.display = "block";
     }
 
+    function calcWindow7d(p) {
+      const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+      if (p.reset_7d) {
+        const d = new Date(p.reset_7d);
+        if (!Number.isNaN(d.getTime())) {
+          const remMs = Math.max(0, Math.min(WEEK_MS, d.getTime() - Date.now()));
+          const markerPct = (remMs / WEEK_MS) * 100;
+          const totalHours = Math.floor(remMs / (60 * 60 * 1000));
+          const days = Math.floor(totalHours / 24);
+          const hours = totalHours % 24;
+          let shortLabel;
+          if (remMs <= 0) {
+            shortLabel = "reset agora";
+          } else if (days > 0 && hours > 0) {
+            shortLabel = `${days}d ${hours}h`;
+          } else if (days > 0) {
+            shortLabel = `${days}d`;
+          } else {
+            shortLabel = `${hours}h`;
+          }
+          const tooltip = `Período 7D: ${shortLabel} restantes (reset ${fmtShortDate(p.reset_7d)})`;
+          return { markerPct, shortLabel, tooltip };
+        }
+      }
+      if (typeof p.days_7d === "number") {
+        const clamped = Math.max(0, Math.min(7, p.days_7d));
+        return {
+          markerPct: (clamped / 7) * 100,
+          shortLabel: `${clamped}d`,
+          tooltip: `Período 7D: ~${clamped}d restantes`,
+        };
+      }
+      return null;
+    }
+
     function renderCards(providers) {
       const wrap = document.getElementById("cards");
       wrap.innerHTML = providers.map((p) => {
         const c5 = colorClass(p.rem_5h);
         const c7 = colorClass(p.rem_7d);
+        const w7 = calcWindow7d(p);
         return `
           <article class="card">
             <div class="card-head">
@@ -548,11 +643,17 @@
             </div>
             <div class="meter">
               <div class="meter-label">
-                <span>Janela 7D restante</span>
+                <span>Janela 7D restante${w7 ? ` <span class="meter-sub">· ${w7.shortLabel}</span>` : ""}</span>
                 <strong class="t-${c7}">${p.rem_7d}%</strong>
               </div>
-              <div class="bar-bg">
-                <div class="bar-fill c-${c7}" style="width: ${p.rem_7d}%"></div>
+              <div class="bar-wrap">
+                <div class="bar-bg">
+                  <div class="bar-fill c-${c7}" style="width: ${p.rem_7d}%"></div>
+                </div>
+                ${w7 ? `<div class="bar-marker" style="left: ${w7.markerPct.toFixed(2)}%" title="${w7.tooltip}"></div>` : ""}
+              </div>
+              <div class="bar-scale" aria-hidden="true">
+                ${[1, 2, 3, 4, 5, 6, 7].map((d) => `<span class="${d === 7 ? "end" : ""}" style="left: ${((d / 7) * 100).toFixed(2)}%">${d}</span>`).join("")}
               </div>
             </div>
             <div class="card-foot">Última leitura: ${fmtDate(p.recorded_at)}</div>

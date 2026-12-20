@@ -28,18 +28,33 @@ Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
 
 struct ProviderQuota {
   String label;
-  int rem5h;  // % restante da janela de 5 horas (0..100)
-  int rem7d;  // % restante da janela semanal (0..100)
+  int rem5h;   // % restante da janela de 5 horas (0..100)
+  int rem7d;   // % restante da janela semanal (0..100)
+  int days7d;  // dias restantes ate fechar a janela de 7 dias (0..9, ou -1)
   bool ok;
 };
 
+#if MOCK_MODE
 ProviderQuota providers[3] = {
-  {"OpenAI", 28, 66, true},
-  {"Claude",  9, 39, true},
-  {"Gemini", 94, 42, true},
+  {"OpenAI", 28, 66, 2, true},
+  {"Claude",  9, 39, 1, true},
+  {"Gemini", 94, 42, 2, true},
 };
-
 String lastClock = "16:26";
+#else
+ProviderQuota providers[3] = {
+  {"---", 0, 0, -1, false},
+  {"---", 0, 0, -1, false},
+  {"---", 0, 0, -1, false},
+};
+String lastClock = "--:--";
+#endif
+
+const unsigned long RETRY_INTERVAL_MS = 10000UL;
+bool inErrorState = false;
+int attemptCount = 0;
+String lastError = "";
+unsigned long lastCountdownDrawMs = 0;
 unsigned long lastFetchMs = 0;
 unsigned long lastMockStepMs = 0;
 
@@ -76,6 +91,33 @@ void drawRemainingBar(int x, int y, int w, int h, int remainingPct) {
   }
 }
 
+void drawStatusScreen(const String& headerRight, const String& line1, const String& line2 = "", const String& line3 = "") {
+  display.clearDisplay();
+  drawHeader(headerRight);
+
+  display.setTextSize(1);
+  display.setTextColor(SSD1306_WHITE);
+  display.setCursor(0, 20);
+  display.print(line1);
+  if (line2.length() > 0) {
+    display.setCursor(0, 34);
+    display.print(line2);
+  }
+  if (line3.length() > 0) {
+    display.setCursor(0, 48);
+    display.print(line3);
+  }
+
+  display.display();
+}
+
+void drawErrorScreen(unsigned long retryInSec) {
+  String headerRight = (WiFi.status() == WL_CONNECTED) ? "ERRO" : "NO WIFI";
+  String detail = lastError.length() > 0 ? lastError : "Erro desconhecido";
+  String retryLine = "Tent. #" + String(attemptCount + 1) + " em " + String(retryInSec) + "s";
+  drawStatusScreen(headerRight, "Falha na conexao", detail, retryLine);
+}
+
 void drawMonitorScreen() {
   display.clearDisplay();
   String right = MOCK_MODE ? lastClock : ((WiFi.status() == WL_CONNECTED) ? lastClock : "NO WIFI");
@@ -83,9 +125,9 @@ void drawMonitorScreen() {
 
   // Cabecalho das colunas em y=16 (inicio exato da area azul do OLED bicolor)
   display.setTextColor(SSD1306_WHITE);
-  display.setCursor(56, 16);
+  display.setCursor(52, 16);
   display.print("5H");
-  display.setCursor(102, 16);
+  display.setCursor(98, 16);
   display.print("7D");
 
   const int rowY[3] = {26, 39, 52};
@@ -96,8 +138,15 @@ void drawMonitorScreen() {
     display.setCursor(0, y);
     display.print(providers[i].label.substring(0, 6));
 
-    drawRemainingBar(42, y, 40, 8, providers[i].rem5h);
-    drawRemainingBar(88, y, 40, 8, providers[i].rem7d);
+    drawRemainingBar(40, y, 36, 8, providers[i].rem5h);
+    drawRemainingBar(82, y, 36, 8, providers[i].rem7d);
+
+    display.setCursor(121, y);
+    if (providers[i].days7d >= 0 && providers[i].days7d <= 9) {
+      display.print(providers[i].days7d);
+    } else {
+      display.print("-");
+    }
   }
 
   display.display();
@@ -109,10 +158,13 @@ void stepMockData() {
 
   providers[0].rem5h = (providers[0].rem5h + 95) % 101;
   providers[0].rem7d = (providers[0].rem7d + 98) % 101;
+  providers[0].days7d = (providers[0].days7d + 7) % 8;
   providers[1].rem5h = (providers[1].rem5h + 96) % 101;
   providers[1].rem7d = (providers[1].rem7d + 97) % 101;
+  providers[1].days7d = (providers[1].days7d + 7) % 8;
   providers[2].rem5h = (providers[2].rem5h + 94) % 101;
   providers[2].rem7d = (providers[2].rem7d + 99) % 101;
+  providers[2].days7d = (providers[2].days7d + 7) % 8;
 
   int hh = 16 + ((26 + step) / 60);
   int mm = (26 + step) % 60;
@@ -132,10 +184,24 @@ bool connectWiFi(unsigned long timeoutMs = 15000) {
   return WiFi.status() == WL_CONNECTED;
 }
 
-bool fetchStatus() {
-  if (!connectWiFi()) {
-    Serial.println("[WiFi] Falha ao conectar.");
-    return false;
+bool fetchStatus(bool showProgress, int attemptNum) {
+  String hdr = (attemptNum <= 1) ? "BOOT" : ("TRY #" + String(attemptNum));
+  String title = (attemptNum <= 1) ? "Iniciando..." : "Reconectando...";
+  String attemptLine = "Tentativa #" + String(attemptNum);
+
+  if (WiFi.status() != WL_CONNECTED) {
+    if (showProgress) {
+      drawStatusScreen(hdr, title, "Conectando WiFi...", attemptLine);
+    }
+    if (!connectWiFi()) {
+      Serial.println("[WiFi] Falha ao conectar.");
+      lastError = "WiFi nao conectado";
+      return false;
+    }
+  }
+
+  if (showProgress) {
+    drawStatusScreen(hdr, title, "Consultando API...", attemptLine);
   }
 
   HTTPClient http;
@@ -143,7 +209,8 @@ bool fetchStatus() {
   http.begin(API_URL);
   int code = http.GET();
   if (code != 200) {
-    Serial.printf("[HTTP] GET %s -> %d\n", API_URL, code);
+    Serial.printf("[HTTP] GET %s -> %d (%s)\n", API_URL, code, http.errorToString(code).c_str());
+    lastError = (code < 0) ? "Servidor offline" : ("Erro HTTP " + String(code));
     http.end();
     return false;
   }
@@ -155,6 +222,7 @@ bool fetchStatus() {
   DeserializationError err = deserializeJson(doc, payload);
   if (err) {
     Serial.printf("[JSON] Erro parse: %s\n", err.c_str());
+    lastError = "Erro no JSON";
     return false;
   }
 
@@ -166,19 +234,52 @@ bool fetchStatus() {
     providers[idx].label = item["label"] | "---";
     providers[idx].rem5h = item["rem_5h"] | 0;
     providers[idx].rem7d = item["rem_7d"] | 0;
+    providers[idx].days7d = item["days_7d"].is<int>() ? item["days_7d"].as<int>() : -1;
     providers[idx].ok = item["ok"] | false;
     idx++;
   }
 
+  if (idx == 0) {
+    Serial.println("[JSON] Nenhum provedor retornado.");
+    lastError = "Dados vazios";
+    return false;
+  }
+
+  lastError = "";
   Serial.printf("[OK %s] ", lastClock.c_str());
   for (int i = 0; i < 3; i++) {
-    Serial.printf("%s(5H=%d%% 7D=%d%%) ",
+    Serial.printf("%s(5H=%d%% 7D=%d%% %dd) ",
                   providers[i].label.c_str(),
                   providers[i].rem5h,
-                  providers[i].rem7d);
+                  providers[i].rem7d,
+                  providers[i].days7d);
   }
   Serial.println();
   return true;
+}
+
+void runFetchCycle(bool showProgress) {
+  bool ok;
+  if (showProgress) {
+    attemptCount++;
+    ok = fetchStatus(true, attemptCount);
+  } else {
+    ok = fetchStatus(false, 1);
+    if (!ok) {
+      attemptCount = 1;
+    }
+  }
+
+  lastFetchMs = millis();
+  if (ok) {
+    inErrorState = false;
+    attemptCount = 0;
+    drawMonitorScreen();
+  } else {
+    inErrorState = true;
+    lastCountdownDrawMs = lastFetchMs;
+    drawErrorScreen(RETRY_INTERVAL_MS / 1000);
+  }
 }
 
 void setup() {
@@ -192,12 +293,12 @@ void setup() {
     while (true) delay(1000);
   }
 
-#if !MOCK_MODE
-  fetchStatus();
-  lastFetchMs = millis();
-#endif
-
+#if MOCK_MODE
   drawMonitorScreen();
+#else
+  drawStatusScreen("BOOT", "Iniciando...", "Preparando...");
+  runFetchCycle(true);
+#endif
 }
 
 void loop() {
@@ -210,10 +311,16 @@ void loop() {
     drawMonitorScreen();
   }
 #else
-  if (now - lastFetchMs >= FETCH_INTERVAL_MS) {
-    lastFetchMs = now;
-    fetchStatus();
-    drawMonitorScreen();
+  if (inErrorState) {
+    if (now - lastFetchMs >= RETRY_INTERVAL_MS) {
+      runFetchCycle(true);
+    } else if (now - lastCountdownDrawMs >= 1000) {
+      lastCountdownDrawMs = now;
+      unsigned long remSec = (RETRY_INTERVAL_MS - (now - lastFetchMs) + 999) / 1000;
+      drawErrorScreen(remSec);
+    }
+  } else if (now - lastFetchMs >= FETCH_INTERVAL_MS) {
+    runFetchCycle(false);
   }
 #endif
 
