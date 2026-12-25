@@ -1,6 +1,8 @@
 # ai-monitor
 
-Monitor físico de cotas de uso (**janela de 5 horas** e **janela semanal 7D**) para assinaturas de IA (**OpenAI / Codex**, **Anthropic / Claude** e **Google / Gemini**), usando **ESP32 + display OLED 0.96" I2C**, coletor local em **Python (stdlib + SQLite)** e dashboard web de histórico.
+Monitor físico e **otimizador de uso** de cotas (**janela de 5 horas** e **janela semanal 7D**) para assinaturas de IA (**OpenAI / Codex**, **Anthropic / Claude** e **Google / Gemini**), usando **ESP32 + display OLED 0.96" I2C**, coletor local em **Python (stdlib + SQLite)**, dashboard web e servidor **MCP** (HTTP e stdio).
+
+Além de monitorar as cotas, o `ai-monitor` inclui uma **engine de recomendação versionada** (`ENGINE_VERSION = "1.0.0"`) que calcula a distribuição percentual ideal entre provedores, ordem de reserva (`fallback_order`) e sugestão de esforço (`high`/`medium`/`low`), considerando os **horários de atividade** do usuário e gravando snapshots completos para auditoria.
 
 > **Em breve:** fotos da montagem em bancada na pasta `docs/images/`.
 
@@ -51,10 +53,15 @@ ai-monitor/
 ├── src/
 │   └── main.cpp                     # Firmware ESP32 (OLED + Wi-Fi + modo mock)
 └── server/
-    ├── server.py                    # Servidor HTTP + poller (stdlib Python)
-    ├── db.py                        # Persistência e histórico em SQLite (WAL)
+    ├── server.py                    # Servidor HTTP + poller + /mcp (stdlib Python)
+    ├── db.py                        # Persistência SQLite (readings, settings, recommendation_logs)
+    ├── recommender.py               # Engine versionada de recomendação (ENGINE_VERSION)
+    ├── mcp_core.py                  # Protocolo MCP JSON-RPC 2.0 (reutilizado por HTTP e stdio)
+    ├── mcp_server.py                # Entrypoint MCP via stdio
     ├── claude_statusline.py         # Hook statusLine para o Claude Code
-    ├── static/index.html            # Dashboard web de histórico e status atual
+    ├── tests/
+    │   └── test_recommender_and_mcp.py
+    ├── static/index.html            # Dashboard web (Monitor, Recomendação, Horários)
     ├── com.willian.ai-monitor.plist # Template LaunchAgent para macOS
     ├── config.example.json          # Fallback inicial dos provedores
     └── .env.example                 # Variáveis opcionais (HOST, PORT, POLL_INTERVAL_SEC)
@@ -73,12 +80,61 @@ python3 server/server.py
 ```
 
 Endpoints disponíveis em `http://localhost:8765`:
-- `GET /` — Dashboard web com cards atuais e tabela de histórico
+- `GET /` — Dashboard web com 3 abas: **Monitor**, **Recomendação** (inclui auditoria e snippets MCP) e **Horários de Atividade**
 - `GET /api/status` — Última leitura de cada provedor (`rem_5h`, `rem_7d`, `reset_5h`, `reset_7d`)
-- `GET /api/history?provider=&limit=50` — Histórico salvo em `server/data/ai_monitor.db`
+- `GET /api/history?provider=&limit=50` — Histórico salvo no SQLite
 - `GET /api/refresh` — Força nova coleta imediata
+- `GET /api/recommendation?refresh=0&record=0&caller=web&max_age_sec=` — Recomendação atual (`distribution`, `fallback_order`, postura/esforço e motivos); use `record=1` para gravar snapshot de auditoria
+- `GET /api/recommendation/history?limit=50&engine_version=&caller=` — Histórico auditado de recomendações e snapshots
+- `GET /api/settings/activity` — Lê configuração atual dos horários de atividade
+- `POST` / `PUT /api/settings/activity` — Valida e salva horários de atividade (`enabled`, `start_time`, `end_time`, `weekdays`)
+- `POST /mcp` — Endpoint MCP Streamable HTTP (JSON-RPC 2.0)
 - `POST /api/manual` — Registra manualmente `% restante` de um provedor
-- `GET /health` — Health check
+- `GET /health` — Health check (inclui `engine_version`)
+
+### Integração MCP (openBot e outros clientes)
+
+Tools expostas (mesmo contrato via HTTP e stdio):
+- `get_usage_recommendation` (`caller`, `force_refresh`, `max_age_sec`) — retorna distribuição, ordem de reserva, postura/esforço e **sempre grava snapshot de auditoria** em `recommendation_logs`.
+- `get_quota_status` (`force_refresh`) — snapshot bruto de cotas.
+- `get_recommendation_history` (`limit`, `engine_version`, `caller`) — consulta snapshots auditados.
+- `get_activity_schedule` — horários de atividade configurados.
+
+**Streamable HTTP** (servidor já ativo na porta `8765`):
+```json
+{
+  "mcpServers": {
+    "ai-monitor": {
+      "type": "http",
+      "url": "http://localhost:8765/mcp"
+    }
+  }
+}
+```
+
+**stdio** (processo local):
+```json
+{
+  "mcpServers": {
+    "ai-monitor": {
+      "command": "/opt/homebrew/bin/python3",
+      "args": ["/caminho/para/ai-monitor/server/mcp_server.py"]
+    }
+  }
+}
+```
+
+### Versionamento e auditoria da engine
+
+A versão fica definida em `ENGINE_VERSION` em `server/recommender.py` (iniciada em `1.0.0`). Sempre que a heurística de recomendação for aprimorada, suba `ENGINE_VERSION` (SemVer). Cada consulta registrada em `recommendation_logs` salva:
+- `engine_version`, `caller`, `transport` (`mcp_http`, `mcp_stdio`, `http`), `created_at`;
+- `distribution`, `fallback_order`, `schedule_json`, `snapshot_json` (cotas exatas daquele instante) e `result_json`.
+
+### Testes unitários
+
+```bash
+python3 -m unittest discover -s server/tests -v
+```
 
 ### 2. Conectar as fontes reais de cada provedor
 

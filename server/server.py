@@ -9,7 +9,12 @@ Fontes:
 Endpoints:
 - GET  /api/status                      -> snapshot atual dos 3 provedores (para o ESP32)
 - GET  /api/history?provider=&limit=50  -> historico persistido no SQLite
-- GET  /api/refresh                     -> forca nova coleta do Gemini agora
+- GET  /api/refresh                     -> forca nova coleta dos provedores agora
+- GET  /api/recommendation              -> distribuicao recomendada (engine versionada)
+- GET  /api/recommendation/history      -> historico auditado de recomendacoes
+- GET  /api/settings/activity           -> configuracao de horarios de atividade
+- POST/PUT /api/settings/activity       -> salva configuracao de horarios de atividade
+- POST /mcp                             -> servidor MCP (Streamable HTTP JSON-RPC 2.0)
 - POST /api/manual                      -> registra leitura manual no SQLite
 - GET  /health                          -> health check
 """
@@ -33,6 +38,8 @@ from urllib.request import Request, urlopen
 BASE_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(BASE_DIR))
 import db  # noqa: E402
+import mcp_core  # noqa: E402
+import recommender  # noqa: E402
 
 ENV_PATH = BASE_DIR / ".env"
 CONFIG_PATH = BASE_DIR / "config.json"
@@ -155,6 +162,40 @@ def poll_openai_oauth_to_db(label: str) -> dict[str, Any]:
         source="codex_oauth",
         ok=True,
     )
+
+
+def fetch_openai_reset_credits() -> list[dict[str, Any]]:
+    """Lista redefinicoes de limite (reset credits) disponiveis na conta OpenAI/Codex."""
+    auth_path = Path.home() / ".codex" / "auth.json"
+    auth = json.loads(auth_path.read_text(encoding="utf-8"))
+    tokens = auth.get("tokens") or {}
+    token = str(tokens.get("access_token", "")).strip()
+    account_id = str(tokens.get("account_id", "")).strip()
+    if not token:
+        raise ValueError("access_token ausente em ~/.codex/auth.json")
+
+    headers = {"Authorization": f"Bearer {token}", "User-Agent": "codex-cli"}
+    if account_id:
+        headers["ChatGPT-Account-Id"] = account_id
+
+    req = Request("https://chatgpt.com/backend-api/wham/rate-limit-reset-credits", headers=headers)
+    with urlopen(req, timeout=15) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+
+    now_utc = datetime.now(timezone.utc)
+    items: list[dict[str, Any]] = []
+    for c in payload.get("credits") or []:
+        if c.get("status") != "available":
+            continue
+        exp = parse_iso_utc(str(c.get("expires_at") or ""))
+        if exp is not None and exp <= now_utc:
+            continue
+        items.append({
+            "reset_type": str(c.get("reset_type") or ""),
+            "expires_at": exp.isoformat(timespec="seconds") if exp else "",
+        })
+    items.sort(key=lambda i: i["expires_at"] or "9999")
+    return items
 
 
 def poll_openai_codex_to_db(label: str) -> dict[str, Any] | None:
@@ -340,9 +381,17 @@ class MonitorState:
         self.poll_interval_sec = poll_interval_sec
         self._lock = threading.Lock()
         self._last_poll_error: dict[str, str] = {}
+        self._openai_reset_credits: list[dict[str, Any]] | None = None
 
     def poll(self) -> None:
         cfg = load_config()
+        try:
+            credits = fetch_openai_reset_credits()
+            with self._lock:
+                self._openai_reset_credits = credits
+        except Exception:
+            with self._lock:
+                self._openai_reset_credits = None
         openai_label = str(cfg.get("openai", {}).get("label", "OpenAI"))[:8]
         try:
             try:
@@ -382,9 +431,16 @@ class MonitorState:
         ]
         with self._lock:
             errors = dict(self._last_poll_error)
+            reset_credits = None if self._openai_reset_credits is None else list(self._openai_reset_credits)
         now_local = datetime.now().astimezone()
         now_utc = now_local.astimezone(timezone.utc)
         for p in providers:
+            if p["id"] == "openai" and reset_credits is not None:
+                live = [
+                    c for c in reset_credits
+                    if not c["expires_at"] or (parse_iso_utc(c["expires_at"]) or now_utc) > now_utc
+                ]
+                p["reset_credits"] = {"available": len(live), "items": live}
             if p["id"] in errors:
                 p["last_error"] = errors[p["id"]]
             r5 = parse_iso_utc(str(p.get("reset_5h", "")))
@@ -403,16 +459,84 @@ class MonitorState:
             "providers": providers,
         }
 
+    def snapshot_is_stale(self, snapshot: dict[str, Any], max_age_sec: int) -> bool:
+        now_utc = datetime.now(timezone.utc)
+        providers = snapshot.get("providers") or []
+        if not providers:
+            return True
+        for p in providers:
+            rec_utc = parse_iso_utc(str(p.get("recorded_at", "")))
+            if rec_utc is None:
+                return True
+            age_sec = (now_utc - rec_utc).total_seconds()
+            if age_sec > max_age_sec:
+                return True
+        return False
+
+    def get_fresh_snapshot(
+        self,
+        force_refresh: bool = False,
+        max_age_sec: int | None = None,
+    ) -> dict[str, Any]:
+        if force_refresh:
+            self.poll()
+            return self.build_snapshot()
+        snap = self.build_snapshot()
+        if max_age_sec is not None and self.snapshot_is_stale(snap, max_age_sec):
+            self.poll()
+            return self.build_snapshot()
+        return snap
+
+    def build_recommendation(
+        self,
+        force_refresh: bool = False,
+        max_age_sec: int | None = None,
+        record: bool = False,
+        caller: str = "web",
+        transport: str = "http",
+    ) -> dict[str, Any]:
+        snap = self.get_fresh_snapshot(force_refresh=force_refresh, max_age_sec=max_age_sec)
+        schedule = db.get_activity_schedule()
+        result = recommender.recommend(
+            snap,
+            schedule,
+            poll_interval_sec=self.poll_interval_sec,
+        )
+        if record:
+            log_entry = db.record_recommendation(
+                engine_version=result["engine_version"],
+                caller=caller,
+                transport=transport,
+                distribution=result["distribution"],
+                fallback_order=result["fallback_order"],
+                schedule=schedule,
+                snapshot=snap,
+                result=result,
+            )
+            result["log_id"] = log_entry["id"]
+        return result
+
 
 def make_handler(state: MonitorState) -> type[BaseHTTPRequestHandler]:
+    mcp_handler = mcp_core.McpSessionHandler(
+        get_snapshot=state.get_fresh_snapshot,
+        get_schedule=db.get_activity_schedule,
+        transport="mcp_http",
+    )
+
     class Handler(BaseHTTPRequestHandler):
-        def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+        def _send_json(self, code: int, payload: Any) -> None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def _send_empty(self, code: int) -> None:
+            self.send_response(code)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def _send_html(self, code: int, path: Path) -> None:
             if not path.exists():
@@ -424,6 +548,30 @@ def make_handler(state: MonitorState) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def _read_json_body(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length", "0"))
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            return json.loads(raw.decode("utf-8"))
+
+        def _activity_payload(self, schedule: dict[str, Any]) -> dict[str, Any]:
+            now_local = datetime.now().astimezone()
+            return {
+                "schedule": schedule,
+                "active_now": recommender.is_within_active_hours(now_local, schedule),
+                "schedule_metrics": recommender.schedule_summary(schedule),
+                "timezone": now_local.tzname() or str(now_local.utcoffset() or ""),
+            }
+
+        def _save_activity_settings(self) -> None:
+            try:
+                body = self._read_json_body()
+                saved = db.save_activity_schedule(body)
+                payload = self._activity_payload(saved)
+                payload["recommendation"] = state.build_recommendation(record=False)
+                self._send_json(200, payload)
+            except Exception as exc:
+                self._send_json(400, {"error": str(exc)})
 
         def do_GET(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
@@ -437,6 +585,54 @@ def make_handler(state: MonitorState) -> type[BaseHTTPRequestHandler]:
                 state.poll()
                 self._send_json(200, state.build_snapshot())
                 return
+            if parsed.path == "/api/recommendation":
+                qs = parse_qs(parsed.query)
+                force_refresh = qs.get("refresh", ["0"])[0] in {"1", "true", "yes"}
+                record = qs.get("record", ["0"])[0] in {"1", "true", "yes"}
+                caller = qs.get("caller", ["web"])[0] or "web"
+                max_age_raw = qs.get("max_age_sec", [None])[0]
+                max_age_sec: int | None = None
+                if max_age_raw is not None and max_age_raw != "":
+                    try:
+                        max_age_sec = max(0, int(max_age_raw))
+                    except ValueError:
+                        self._send_json(400, {"error": "max_age_sec invalido"})
+                        return
+                result = state.build_recommendation(
+                    force_refresh=force_refresh,
+                    max_age_sec=max_age_sec,
+                    record=record,
+                    caller=caller,
+                    transport="http",
+                )
+                self._send_json(200, result)
+                return
+            if parsed.path == "/api/recommendation/history":
+                qs = parse_qs(parsed.query)
+                engine_version = qs.get("engine_version", [None])[0] or None
+                caller = qs.get("caller", [None])[0] or None
+                try:
+                    limit = int(qs.get("limit", ["50"])[0])
+                except ValueError:
+                    limit = 50
+                items = db.get_recommendation_history(
+                    limit=limit,
+                    engine_version=engine_version,
+                    caller=caller,
+                )
+                self._send_json(
+                    200,
+                    {
+                        "count": len(items),
+                        "engine_version": recommender.ENGINE_VERSION,
+                        "versions": db.get_recommendation_versions(),
+                        "items": items,
+                    },
+                )
+                return
+            if parsed.path == "/api/settings/activity":
+                self._send_json(200, self._activity_payload(db.get_activity_schedule()))
+                return
             if parsed.path == "/api/history":
                 qs = parse_qs(parsed.query)
                 provider = qs.get("provider", [None])[0]
@@ -449,20 +645,56 @@ def make_handler(state: MonitorState) -> type[BaseHTTPRequestHandler]:
                 items = db.get_history(provider=provider, limit=limit)
                 self._send_json(200, {"count": len(items), "items": items})
                 return
+            if parsed.path == "/mcp":
+                body = json.dumps(
+                    {"error": "Use POST /mcp com corpo JSON-RPC 2.0 (Streamable HTTP)."},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                self.send_response(405)
+                self.send_header("Allow", "POST")
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             if parsed.path == "/health":
-                self._send_json(200, {"ok": True, "db_path": str(db.get_db_path())})
+                self._send_json(
+                    200,
+                    {
+                        "ok": True,
+                        "db_path": str(db.get_db_path()),
+                        "engine_version": recommender.ENGINE_VERSION,
+                    },
+                )
+                return
+            self._send_json(404, {"error": "not_found"})
+
+        def do_PUT(self) -> None:  # noqa: N802
+            parsed = urlparse(self.path)
+            if parsed.path == "/api/settings/activity":
+                self._save_activity_settings()
                 return
             self._send_json(404, {"error": "not_found"})
 
         def do_POST(self) -> None:  # noqa: N802
             parsed = urlparse(self.path)
+            if parsed.path == "/mcp":
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(length).decode("utf-8", errors="replace") if length > 0 else ""
+                resp = mcp_handler.handle_raw(raw)
+                if resp is None:
+                    self._send_empty(202)
+                    return
+                self._send_json(200, resp)
+                return
+            if parsed.path == "/api/settings/activity":
+                self._save_activity_settings()
+                return
             if parsed.path != "/api/manual":
                 self._send_json(404, {"error": "not_found"})
                 return
-            length = int(self.headers.get("Content-Length", "0"))
-            raw = self.rfile.read(length) if length > 0 else b"{}"
             try:
-                body = json.loads(raw.decode("utf-8"))
+                body = self._read_json_body()
                 provider = str(body["provider"]).strip().lower()
                 if provider not in {"openai", "anthropic", "gemini"}:
                     raise ValueError("provider invalido")
